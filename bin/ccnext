@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# ccnext — 用项目的 handoff 开一个新的 Claude Code session。
+#
+#   ccnext              用最近更新的那份 handoff
+#   ccnext 2            用第 2 新的
+#   ccnext <path.md>    指定文件
+#   ccnext --list       只列出，不启动
+#
+# 其余参数原样传给 claude（例如 ccnext --model sonnet）。
+# 兼容 macOS 自带 bash 3.2。
+set -euo pipefail
+
+HANDOFF_DIR="${HOME}/.claude/handoffs"
+LIST_ONLY=0
+
+if [ "${1:-}" = "--list" ]; then LIST_ONLY=1; shift; fi
+
+if [ ! -d "$HANDOFF_DIR" ]; then
+  echo "没有 handoff 目录：$HANDOFF_DIR" >&2
+  exit 1
+fi
+
+# 判断是否是「空骨架」：没有任何时间线记录，且三个状态项都还空着。
+# 这类文件通常由 hook 在 handoffs 目录本身被当成项目时误建，
+# 排进列表会挤占真正想接的那份。只从候选里剔除，不删文件。
+is_stub() {
+  local f="$1"
+  grep -qE '^- [0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} ' "$f" 2>/dev/null && return 1
+  grep -qE '^- (下一步|卡在|关键文件)[:：][[:space:]]*\S' "$f" 2>/dev/null && return 1
+  return 0
+}
+
+FILES=()
+ALLFILES=()
+while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  ALLFILES+=("$line")
+  if ! is_stub "$line"; then FILES+=("$line"); fi
+done < <(ls -t "$HANDOFF_DIR"/*.md 2>/dev/null || true)
+
+if [ "${#FILES[@]}" -eq 0 ]; then
+  for f in "${ALLFILES[@]}"; do FILES+=("$f"); done
+fi
+
+if [ "${#FILES[@]}" -eq 0 ]; then
+  echo "$HANDOFF_DIR 里还没有 handoff。先在项目里用一次 Claude，会自动建。" >&2
+  exit 1
+fi
+
+if [ "$LIST_ONLY" = 1 ]; then
+  i=1
+  for f in "${FILES[@]}"; do
+    [ "$i" -gt 15 ] && break
+    proj=$(grep -oE '<!-- project: .* -->' "$f" 2>/dev/null | sed 's/<!-- project: //; s/ -->//' || true)
+    tag=""
+    # 标记指向 home 的 handoff 是历史遗留（home 不是项目），标出来避免误选
+    if [ "$proj" = "$HOME" ]; then tag="  [home·不可用]"; fi
+    printf '%2d) %s  %-34s %s%s\n' "$i" "$(date -r "$f" '+%m-%d %H:%M')" "$(basename "$f")" "$proj" "$tag"
+    i=$((i + 1))
+  done
+  exit 0
+fi
+
+TARGET=""
+case "${1:-}" in
+  "")
+    # 无参数：必须在一个真正的项目目录里。home 下直接拒，
+    # 否则会命中 home 那份 handoff（历史上把所有项目进度混在了一起）。
+    CUR="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+    if [ "$CUR" = "$HOME" ] || [ "$CUR" = "$HOME/.claude" ]; then
+      echo "✗ 当前目录不是项目：$CUR" >&2
+      echo "  home 不生成 handoff。请先 cd 到项目目录再跑 ccnext，例如：" >&2
+      echo "    cd ~/my-project && ccnext" >&2
+      echo "  不确定有哪些项目，先看列表：ccnext --list" >&2
+      exit 1
+    fi
+    MATCH=""
+    for f in "${ALLFILES[@]}"; do
+      pj=$(grep -oE '<!-- project: .* -->' "$f" 2>/dev/null | sed 's/<!-- project: //; s/ -->//' || true)
+      # home / ~/.claude 不是项目，永远不参与匹配
+      if [ -z "$pj" ] || [ "$pj" = "$HOME" ]; then continue; fi
+      # 必须双向比对：/path/to/your-project 是 /path/to/your-project/sub 的前缀，
+      # 只做单向 case 匹配会把父目录那份 handoff 抢走。
+      # 注意：用 ALLFILES 而不是 FILES——空骨架刚由 hook 建出来时还是空的，
+      # 按 FILES 找会「明明有文件却说没有」。
+      if [ "$pj" = "$CUR" ]; then MATCH="$f"; break; fi
+      if [ "${CUR#"$pj"/}" != "$CUR" ] && [ -z "$MATCH" ]; then MATCH="$f"; fi
+    done
+    if [ -n "$MATCH" ]; then
+      TARGET="$MATCH"
+      echo "（按当前目录匹配到 handoff）"
+    else
+      echo "✗ 当前目录没有对应的 handoff：$CUR" >&2
+      echo "  先在这个项目里用一次 Claude（hook 会自动建），或用 ccnext --list 指定一份。" >&2
+      exit 1
+    fi
+    ;;
+  *[!0-9]*) TARGET="$1"; shift ;;
+  *)
+    idx=$((10#$1 - 1))
+    if [ "$idx" -lt 0 ] || [ "$idx" -ge "${#FILES[@]}" ]; then
+      echo "没有第 $1 份 handoff。" >&2
+      exit 1
+    fi
+    TARGET="${FILES[$idx]}"; shift ;;
+esac
+
+if [ ! -f "$TARGET" ]; then
+  echo "找不到 handoff：$TARGET" >&2
+  exit 1
+fi
+TARGET="$(cd "$(dirname "$TARGET")" && pwd)/$(basename "$TARGET")"
+
+# 工作目录：优先文件里的 project 标记，其次是「工作目录：」行
+WORKDIR=$(grep -oE '<!-- project: .* -->' "$TARGET" 2>/dev/null \
+          | sed 's/<!-- project: //; s/ -->//' | head -1 || true)
+if [ -z "$WORKDIR" ] || [ ! -d "$WORKDIR" ]; then
+  WORKDIR=$(grep -oE '(工作目录|working directory)[:：] *[^ `"，。）)]+' "$TARGET" 2>/dev/null \
+            | sed -E 's/^[^:：]*[:：] *//' | head -1 || true)
+fi
+if [ -z "$WORKDIR" ] || [ ! -d "$WORKDIR" ]; then
+  WORKDIR="$(cd "$(dirname "$TARGET")" && pwd)"
+fi
+
+# 跳过 shell 别名/函数，找真正的二进制
+CLAUDE_BIN=""
+for cand in "$HOME/.local/bin/claude" "/opt/homebrew/bin/claude" "/usr/local/bin/claude"; do
+  if [ -x "$cand" ]; then CLAUDE_BIN="$cand"; break; fi
+done
+if [ -z "$CLAUDE_BIN" ]; then CLAUDE_BIN="$(command -v claude || true)"; fi
+if [ -z "$CLAUDE_BIN" ]; then echo "找不到 claude 命令。" >&2; exit 1; fi
+
+PROMPT="这是从一个准备退休的 session 交接过来的。项目的 handoff 在 ${TARGET}，SessionStart 已经把它注入了上下文。直接从【当前状态】的「下一步」继续：不要复述 handoff，不要重新验证已完成的部分。如果信息不足以继续，先问我一个问题。"
+
+echo "→ handoff: $(basename "$TARGET")"
+echo "→ 工作目录: $WORKDIR"
+echo "→ 启动新 session"
+echo
+
+cd "$WORKDIR"
+exec "$CLAUDE_BIN" ${CCNEXT_FLAGS:-} "$PROMPT" "$@"

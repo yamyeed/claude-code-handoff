@@ -1,0 +1,12 @@
+{
+  "notice_pct": 0.3,
+  "warn_pct": 0.5,
+  "urge_pct": 0.7,
+  "critical_pct": 0.85,
+  "window_fallback": 200000,
+  "repeat_every_prompts": 8,
+  "timeline_min_gap_sec": 180,
+  "state_max_lines": 30,
+  "level_hysteresis_sec": 1800,
+  "critical_cooldown_sec": 1800
+}
