@@ -85,7 +85,7 @@ ccnext 2                           # 用第 2 新的 handoff
 ## 审计脚本
 
 ```bash
-python3 scripts/audit.py --cut 2026-12-03T17:00:00+00:00
+python3 scripts/audit.py --cut YYYY-MM-DDTHH:MM:SS+00:00
 ```
 
 只读扫描 `~/.claude/projects/*/*.jsonl`，输出峰值上下文分布、窗口字段命中数、ccnext 启动数、接续使用率。

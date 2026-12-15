@@ -83,7 +83,7 @@ def quantile(xs, q):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--projects", default=os.path.expanduser("~/.claude/projects"))
-    ap.add_argument("--cut", default="", help="安装日 ISO 时间，例如 2026-12-03T17:00:00+00:00")
+    ap.add_argument("--cut", default="", help="安装日 ISO 时间，例如 YYYY-MM-DDTHH:MM:SS+00:00")
     args = ap.parse_args()
     cut = datetime.fromisoformat(args.cut) if args.cut else None
     files = sorted(glob.glob(os.path.join(args.projects, "*", "*.jsonl")))
